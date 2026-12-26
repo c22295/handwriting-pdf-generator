@@ -2,6 +2,8 @@
 const state = {
   jobId: null,
   style: null,
+  pool: [],
+  activePaperId: "primary",
   previewUrls: { overlay: "", clean: "", ref: "" },
   activeTab: "overlay",
   pages: [],
@@ -523,9 +525,54 @@ function applyStyleToControls(style) {
   tagsRow.appendChild(fontTag);
 }
 
+async function loadGlyphBanks(selectedId = null) {
+  const sel = $("glyphBankSelect");
+  if (!sel) return;
+  try {
+    const res = await fetch("/api/glyph-banks");
+    const data = await res.json();
+    const banks = data.banks || [];
+    sel.innerHTML = "";
+    const noneOpt = document.createElement("option");
+    noneOpt.value = "";
+    noneOpt.textContent = "不使用（仅用开源手写字库）";
+    sel.appendChild(noneOpt);
+    for (const b of banks) {
+      const opt = document.createElement("option");
+      opt.value = b.bank_id;
+      opt.textContent = `${b.name} · ${b.char_count} 字 / ${b.variant_count} 样本`;
+      opt.dataset.previewUrl = b.preview_url || `/api/glyph-banks/${b.bank_id}/preview.png`;
+      sel.appendChild(opt);
+    }
+    if (selectedId) sel.value = selectedId;
+    updateGlyphBankPreviewUI();
+  } catch (err) {
+    console.error("Failed to load glyph banks:", err);
+  }
+}
+
+function updateGlyphBankPreviewUI() {
+  const sel = $("glyphBankSelect");
+  const wrap = $("glyphBankPreviewWrap");
+  const img = $("glyphBankPreviewImg");
+  const delBtn = $("deleteGlyphBankBtn");
+  if (!sel || !wrap || !img || !delBtn) return;
+  const val = sel.value;
+  if (!val) {
+    wrap.classList.add("hidden");
+    delBtn.classList.add("hidden");
+    return;
+  }
+  const opt = sel.selectedOptions[0];
+  img.src = (opt?.dataset?.previewUrl || `/api/glyph-banks/${val}/preview.png`) + `?v=${Date.now()}`;
+  wrap.classList.remove("hidden");
+  delBtn.classList.remove("hidden");
+}
+
 function collectOverrides() {
   return {
     font_id: $("fontSelect").value || undefined,
+    glyph_bank_id: $("glyphBankSelect") ? $("glyphBankSelect").value || undefined : undefined,
     ink_color_hex: $("inkColorInput").value,
     stroke_scale: parseFloat($("strokeScale").value),
     font_size_px: parseFloat($("fontSizeInput").value),
@@ -536,6 +583,7 @@ function collectOverrides() {
     ink_opacity: parseFloat($("opacityInput").value),
     keep_background: $("keepBgCheck").checked,
     multi_page_variation: $("variationCheck").checked,
+    auto_fit_pages: $("autoFitCheck") ? $("autoFitCheck").checked : true,
     snap_ruled_lines: Boolean(state.style && state.style.has_ruled_lines),
   };
 }
@@ -561,13 +609,136 @@ function setActiveTab(tab) {
   }
 }
 
-async function handleRefFile(file) {
-  if (!file) return;
+function getActivePoolItem() {
+  return state.pool.find((x) => x.paper_id === state.activePaperId) || state.pool[0] || null;
+}
+
+function renderPaperPool() {
+  const list = $("paperPoolList");
+  const badge = $("poolCountBadge");
+  if (!list || !badge) return;
+  const n = state.pool.length;
+  badge.textContent =
+    n > 1
+      ? `已加载 ${n} 张底纸 · 多页生成时自动轮换（点击可单独框选每张纸）`
+      : `已加载 1 张底纸 · 再上传多张即可在多页生成时自动轮换（最多 8 张）`;
+  const dropTitle = $("refDropContent")?.querySelector(".drop-title");
+  if (dropTitle && n > 0) {
+    dropTitle.textContent = `已加载 ${n} 张参考图 · 继续点击或拖入即可追加底纸（最多 8 张）`;
+  }
+  list.innerHTML = "";
+  for (const item of state.pool) {
+    const card = document.createElement("div");
+    card.className = "paper-thumb-card" + (item.paper_id === state.activePaperId ? " active" : "");
+    card.title = item.is_primary ? "主风格与默认底纸" : `点击查看/调整 ${item.label} 的框选`;
+    card.innerHTML = `
+      <img src="${item.ref_preview_url}" alt="${item.label}" />
+      <div class="paper-thumb-label">${item.label}</div>
+      ${item.is_primary ? "" : `<button type="button" class="paper-thumb-remove" data-del-paper="${item.paper_id}" title="移除此底纸">×</button>`}
+    `;
+    card.addEventListener("click", (ev) => {
+      if (ev.target && ev.target.dataset && ev.target.dataset.delPaper) return;
+      selectPoolPaper(item.paper_id);
+    });
+    const delBtn = card.querySelector("[data-del-paper]");
+    if (delBtn) {
+      delBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        deletePoolPaper(item.paper_id);
+      });
+    }
+    list.appendChild(card);
+  }
+}
+
+async function selectPoolPaper(paperId) {
+  if (!state.jobId || paperId === state.activePaperId) return;
+  if (state.regionDirty) {
+    await reanalyzeWithRegions(false, null);
+  }
+  const target = state.pool.find((x) => x.paper_id === paperId);
+  if (!target) return;
+  state.activePaperId = target.paper_id;
+  state.previewUrls = {
+    overlay: target.overlay_preview_url,
+    clean: target.clean_paper_url,
+    ref: target.ref_preview_url,
+  };
+  initRegionStateFromStyle(target.style);
+  await loadRefImageForCanvas(target.ref_preview_url);
+  setActiveTab(state.activeTab);
+  renderPaperPool();
+}
+
+async function deletePoolPaper(paperId) {
+  if (!state.jobId || paperId === "primary") return;
+  try {
+    const res = await fetch(`/api/jobs/${state.jobId}/papers/${paperId}`, { method: "DELETE" });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "移除失败");
+    state.pool = data.pool || [];
+    if (state.activePaperId === paperId) {
+      state.activePaperId = "primary";
+      const primary = getActivePoolItem();
+      if (primary) {
+        state.style = primary.style;
+        state.previewUrls = {
+          overlay: primary.overlay_preview_url,
+          clean: primary.clean_paper_url,
+          ref: primary.ref_preview_url,
+        };
+        initRegionStateFromStyle(primary.style);
+        await loadRefImageForCanvas(primary.ref_preview_url);
+        setActiveTab(state.activeTab);
+      }
+    }
+    renderPaperPool();
+    showToast("已移除该底纸");
+  } catch (err) {
+    showToast(`移除失败: ${err.message}`, 4000);
+  }
+}
+
+async function addPoolFiles(fileList) {
+  const files = Array.from(fileList || []).filter(Boolean);
+  if (!files.length || !state.jobId) return;
+  $("styleLoading").classList.remove("hidden");
+  const fd = new FormData();
+  for (const f of files) fd.append("files", f);
+  try {
+    const res = await fetch(`/api/jobs/${state.jobId}/papers`, { method: "POST", body: fd });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "添加底纸失败");
+    state.pool = data.pool || [];
+    renderPaperPool();
+    const addedIds = data.added || [];
+    if (addedIds.length > 0) {
+      await selectPoolPaper(addedIds[addedIds.length - 1]);
+    }
+    showToast(`已添加 ${addedIds.length} 张底纸到轮换池（共 ${state.pool.length} 张）`);
+  } catch (err) {
+    showToast(`添加底纸失败: ${err.message}`, 4000);
+  } finally {
+    $("styleLoading").classList.add("hidden");
+    if ($("addPoolInput")) $("addPoolInput").value = "";
+  }
+}
+
+async function handleRefFiles(fileList, forceReplace = false) {
+  const files = Array.from(fileList || []).filter(Boolean);
+  if (!files.length) return;
+  if (!forceReplace && state.jobId && state.pool.length > 0) {
+    await addPoolFiles(files);
+    if ($("refInput")) $("refInput").value = "";
+    return;
+  }
+  const firstFile = files[0];
+  const extraFiles = files.slice(1);
   $("styleLoading").classList.remove("hidden");
   $("styleResult").classList.add("hidden");
 
   const fd = new FormData();
-  fd.append("file", file);
+  fd.append("file", firstFile);
   try {
     const res = await fetch("/api/analyze-style", { method: "POST", body: fd });
     const data = await res.json();
@@ -575,6 +746,8 @@ async function handleRefFile(file) {
 
     state.jobId = data.job_id;
     state.style = data.style;
+    state.pool = data.pool || [];
+    state.activePaperId = "primary";
     state.previewUrls = {
       overlay: data.overlay_preview_url,
       clean: data.clean_paper_url,
@@ -584,16 +757,36 @@ async function handleRefFile(file) {
     applyStyleToControls(data.style);
     initRegionStateFromStyle(data.style);
     await loadRefImageForCanvas(data.ref_preview_url);
+    renderPaperPool();
     setActiveTab("overlay");
     $("styleResult").classList.remove("hidden");
-    $("refDropContent").querySelector(".drop-title").textContent = `已加载参考图: ${file.name}`;
     updateGenerateEnabled();
-    showToast("风格分析完成！如框选不够精准，可直接拖动绿点/蓝点后重新分析");
+
+    if (extraFiles.length > 0) {
+      const fdExtra = new FormData();
+      for (const ef of extraFiles) fdExtra.append("files", ef);
+      const rEx = await fetch(`/api/jobs/${state.jobId}/papers`, { method: "POST", body: fdExtra });
+      const dEx = await rEx.json();
+      if (rEx.ok && dEx.pool) {
+        state.pool = dEx.pool;
+        renderPaperPool();
+      }
+      showToast(`已加载 ${state.pool.length} 张参考图进入底纸轮换池！多页生成时将自动轮换`);
+    } else {
+      showToast("风格分析完成！继续点击上传区或「➕ 添加更多底纸」即可追加底纸");
+    }
   } catch (err) {
     showToast(`分析失败: ${err.message}`, 4000);
   } finally {
     $("styleLoading").classList.add("hidden");
+    if ($("refInput")) $("refInput").value = "";
+    if ($("replacePrimaryInput")) $("replacePrimaryInput").value = "";
   }
+}
+
+async function handleRefFile(file) {
+  if (!file) return;
+  return handleRefFiles([file]);
 }
 
 async function reanalyzeWithRegions(reset = false, hasBackgroundOverride = null) {
@@ -604,8 +797,14 @@ async function reanalyzeWithRegions(reset = false, hasBackgroundOverride = null)
   btn.textContent = "分析中...";
   try {
     const body = reset
-      ? { reset: true, ruled_mode: "auto", preserve_outside_writing_box: true }
+      ? {
+          paper_id: state.activePaperId,
+          reset: true,
+          ruled_mode: "auto",
+          preserve_outside_writing_box: true,
+        }
       : {
+          paper_id: state.activePaperId,
           paper_quad: state.paperQuad,
           writing_box_norm: state.writingBoxNorm,
           has_background_override: hasBackgroundOverride,
@@ -621,18 +820,24 @@ async function reanalyzeWithRegions(reset = false, hasBackgroundOverride = null)
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "重新分析失败");
 
-    state.style = data.style;
+    if (data.pool) {
+      state.pool = data.pool;
+      renderPaperPool();
+    }
     state.previewUrls = {
       overlay: data.overlay_preview_url,
       clean: data.clean_paper_url,
       ref: data.ref_preview_url,
     };
-    applyStyleToControls(data.style);
+    if (state.activePaperId === "primary") {
+      state.style = data.style;
+      applyStyleToControls(data.style);
+    }
     initRegionStateFromStyle(data.style);
     drawRegionCanvas();
     if (state.activeTab === "clean") $("refPreviewImg").src = data.clean_paper_url;
     setRegionDirty(false);
-    showToast(reset ? "已重置为自动框选" : "已按新框选重新分析！可切换「擦除后的干净底纸」预览效果");
+    showToast(reset ? "已重置当前底纸为自动框选" : "已按新框选重新分析！可切换「擦除后的干净底纸」预览效果");
     return true;
   } catch (err) {
     showToast(`重新分析失败: ${err.message}`, 4000);
@@ -691,10 +896,14 @@ function renderGallery(meta) {
   for (const p of state.pages) {
     const card = document.createElement("div");
     card.className = "page-card";
+    const sheetTag =
+      state.pool.length > 1 && typeof p.paper_index === "number"
+        ? ` · 底纸 ${p.paper_index + 1}`
+        : "";
     card.innerHTML = `
       <img class="page-thumb" src="${p.url}" alt="第 ${p.page_num} 页" data-page="${p.page_num}" />
       <div class="page-card-footer">
-        <strong>第 ${p.page_num} 页</strong>
+        <strong>第 ${p.page_num} 页${sheetTag}</strong>
         <div class="page-actions">
           <button class="btn btn-outline btn-sm" data-edit="${p.page_num}">查看/编辑</button>
           <button class="btn btn-outline btn-sm" data-regen="${p.page_num}">重生成</button>
@@ -840,7 +1049,7 @@ async function startGeneration() {
   }
 }
 
-function wireDropzone(el, onFile) {
+function wireDropzone(el, onFiles, multi = false) {
   ["dragenter", "dragover"].forEach((ev) =>
     el.addEventListener(ev, (e) => {
       e.preventDefault();
@@ -854,20 +1063,27 @@ function wireDropzone(el, onFile) {
     })
   );
   el.addEventListener("drop", (e) => {
-    const file = e.dataTransfer?.files?.[0];
-    if (file) onFile(file);
+    const files = e.dataTransfer?.files;
+    if (!files || !files.length) return;
+    if (multi) onFiles(files);
+    else onFiles(files[0]);
   });
 }
 
 document.addEventListener("DOMContentLoaded", () => {
   loadFonts();
+  loadGlyphBanks();
   updateCharCounter();
   bindRegionCanvasEvents();
 
-  $("refInput").addEventListener("change", (e) => handleRefFile(e.target.files?.[0]));
+  $("refInput").addEventListener("change", (e) => handleRefFiles(e.target.files, false));
+  $("addPoolInput").addEventListener("change", (e) => addPoolFiles(e.target.files));
+  if ($("replacePrimaryInput")) {
+    $("replacePrimaryInput").addEventListener("change", (e) => handleRefFiles(e.target.files, true));
+  }
   $("pdfInput").addEventListener("change", (e) => handlePdfFile(e.target.files?.[0]));
-  wireDropzone($("refDropzone"), handleRefFile);
-  wireDropzone($("pdfDropzone"), handlePdfFile);
+  wireDropzone($("refDropzone"), (files) => handleRefFiles(files, false), true);
+  wireDropzone($("pdfDropzone"), handlePdfFile, false);
 
   $("textEditor").addEventListener("input", updateCharCounter);
   $("generateBtn").addEventListener("click", startGeneration);
@@ -933,6 +1149,48 @@ document.addEventListener("DOMContentLoaded", () => {
       showToast(`字体上传失败: ${err.message}`, 4000);
     }
   });
+
+  // Personal glyph bank (fixed-grid sample card)
+  if ($("glyphBankSelect")) {
+    $("glyphBankSelect").addEventListener("change", updateGlyphBankPreviewUI);
+  }
+  if ($("glyphCardInput")) {
+    $("glyphCardInput").addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const fd = new FormData();
+      fd.append("file", file);
+      fd.append("name", file.name.replace(/\.[^.]+$/, ""));
+      showToast("正在识别样本卡定位点并提取个人字形...", 5000);
+      try {
+        const res = await fetch("/api/glyph-banks/upload", { method: "POST", body: fd });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "样本卡识别失败");
+        await loadGlyphBanks(data.bank.bank_id);
+        const modeText = data.bank.used_fiducials ? "四角自动矫正成功" : "按平面图直接切分";
+        showToast(`提取完成（${modeText}）：共 ${data.bank.char_count} 个字符 / ${data.bank.variant_count} 个样本！`, 4500);
+      } catch (err) {
+        showToast(`样本卡识别失败: ${err.message}`, 4500);
+      } finally {
+        e.target.value = "";
+      }
+    });
+  }
+  if ($("deleteGlyphBankBtn")) {
+    $("deleteGlyphBankBtn").addEventListener("click", async () => {
+      const id = $("glyphBankSelect")?.value;
+      if (!id) return;
+      try {
+        const res = await fetch(`/api/glyph-banks/${id}`, { method: "DELETE" });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "删除失败");
+        await loadGlyphBanks("");
+        showToast("已删除该个人字形库");
+      } catch (err) {
+        showToast(`删除失败: ${err.message}`, 4000);
+      }
+    });
+  }
 
   // Modal events
   $("modalCloseBtn").addEventListener("click", closePageModal);

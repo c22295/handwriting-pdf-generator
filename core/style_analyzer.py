@@ -963,10 +963,10 @@ def _measure_handwriting_metrics(
     ys, xs = np.nonzero(ink_mask > 0)
     x_lo, x_hi = np.percentile(xs, [3, 97])
     y_lo, y_hi = np.percentile(ys, [3, 97])
-    margin_left_px = float(np.clip(x_lo, w * 0.04, w * 0.14))
-    margin_right_px = float(np.clip(w - x_hi, w * 0.04, w * 0.12))
-    margin_top_px = float(np.clip(y_lo, h * 0.04, h * 0.12))
-    margin_bottom_px = float(np.clip(h - y_hi, h * 0.05, h * 0.14))
+    margin_left_px = float(np.clip(x_lo, w * 0.04, w * 0.10))
+    margin_right_px = float(np.clip(w - x_hi, w * 0.045, w * 0.09))
+    margin_top_px = float(np.clip(y_lo, h * 0.035, h * 0.09))
+    margin_bottom_px = float(np.clip(h - y_hi, h * 0.04, h * 0.075))
 
     # 5. Line spacing and font size from horizontal projection
     row_proj = (ink_mask > 0).sum(axis=1).astype(np.float32)

@@ -16,7 +16,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Imitate ANY handwriting reference image to render a PDF into handwritten images & output PDF."
     )
-    parser.add_argument("--ref", required=True, help="Path to reference handwriting image (JPG/PNG)")
+    parser.add_argument(
+        "--ref",
+        required=True,
+        nargs="+",
+        help="Path(s) to reference handwriting image(s); multiple images rotate as a paper pool.",
+    )
     parser.add_argument("--pdf", help="Path to input PDF file")
     parser.add_argument("--text", help="Path to UTF-8 text file (alternative to --pdf)")
     parser.add_argument("--out", required=True, help="Output directory")
@@ -34,13 +39,21 @@ def main() -> int:
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    print(f"[1/4] Analyzing reference style: {args.ref}")
-    profile = analyze_reference_image(args.ref, out_dir)
+    print(f"[1/4] Analyzing primary reference style: {args.ref[0]}")
+    profile = analyze_reference_image(args.ref[0], out_dir)
     print(
         f"      has_background={profile.has_background}, ruled={profile.has_ruled_lines}, "
         f"ink={profile.ink_color_hex}, stroke={profile.stroke_width_px}px, "
         f"font_size={profile.font_size_px}px, matched_font={profile.font_name}"
     )
+    extra_styles = []
+    paper_ids = ["primary"]
+    for idx_r, extra_ref in enumerate(args.ref[1:], 1):
+        p_id = f"paper_{idx_r}"
+        p_dir = out_dir / "pool" / p_id
+        print(f"      Analyzing extra pool sheet #{idx_r + 1}: {extra_ref}")
+        extra_styles.append(analyze_reference_image(extra_ref, p_dir))
+        paper_ids.append(p_id)
 
     if args.pdf:
         print(f"[2/4] Parsing PDF: {args.pdf}")
@@ -68,6 +81,8 @@ def main() -> int:
         overrides=overrides,
         base_seed=args.seed,
         progress_cb=lambda cur, tot, msg: print(f"      {msg}"),
+        extra_styles=extra_styles if extra_styles else None,
+        paper_ids=paper_ids if extra_styles else None,
     )
 
     print("[4/4] Assembling final PDF and ZIP...")

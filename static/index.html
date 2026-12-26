@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>通用手写风格模仿 PDF 生成器</title>
-  <link rel="stylesheet" href="/static/style.css" />
+  <link rel="stylesheet" href="/static/style.css?v=20261226p3" />
 </head>
 <body>
   <header class="topbar">
@@ -32,11 +32,11 @@
       </div>
 
       <label class="dropzone" id="refDropzone" for="refInput">
-        <input type="file" id="refInput" accept=".jpg,.jpeg,.png,.webp,.bmp" hidden />
+        <input type="file" id="refInput" accept=".jpg,.jpeg,.png,.webp,.bmp" multiple hidden />
         <div class="dropzone-content" id="refDropContent">
           <div class="drop-icon">🖼️</div>
-          <div class="drop-title">点击或拖拽上传手写参考图</div>
-          <div class="drop-hint">JPG / PNG / WEBP / BMP · 程序将自动分析纸张边界、横线、墨色、笔画粗细与光影</div>
+          <div class="drop-title">点击或拖拽上传手写参考图（支持一次多选 2–8 张轮换底纸）</div>
+          <div class="drop-hint">JPG / PNG / WEBP / BMP · 第 1 张作为主风格，其余照片自动加入底纸轮换池，消除多页背景雷同</div>
         </div>
       </label>
 
@@ -46,6 +46,22 @@
 
       <div id="styleResult" class="hidden">
         <div class="tags-row" id="styleTags"></div>
+
+        <div class="paper-pool-bar" id="paperPoolBar">
+          <div class="paper-pool-header">
+            <div class="paper-pool-title">
+              <strong>📚 底纸轮换池</strong>
+              <span class="pool-badge" id="poolCountBadge">已加载 1 张底纸 · 上传多张可在多页生成时自动轮换</span>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <label class="btn btn-outline btn-sm" for="addPoolInput">➕ 添加更多底纸</label>
+              <input type="file" id="addPoolInput" accept=".jpg,.jpeg,.png,.webp,.bmp" multiple hidden />
+              <label class="btn btn-outline btn-sm" for="replacePrimaryInput">🔄 重新选主图</label>
+              <input type="file" id="replacePrimaryInput" accept=".jpg,.jpeg,.png,.webp,.bmp" multiple hidden />
+            </div>
+          </div>
+          <div class="paper-pool-list" id="paperPoolList"></div>
+        </div>
 
         <div class="preview-tabs">
           <button class="tab-btn active" data-tab="overlay">手动框选纸张与书写区</button>
@@ -78,6 +94,27 @@
             <button type="button" id="resetRegionBtn" class="btn btn-outline btn-sm">↺ 重置自动框选</button>
           </div>
         </div>
+
+        <details class="tune-panel glyph-bank-panel">
+          <summary>✍️ 个人真实字形库（可选 · 5 分钟样本卡，让字形真正像本人）</summary>
+          <p class="muted small glyph-bank-desc">
+            下载样本卡打印或用平板直接书写 <code>0–9</code>、<code>a–z</code>、<code>A–Z</code> 与高频汉字，拍照上传即可免 OCR 精准切字；生成时自动优先贴你的真实笔迹，其余字无缝用开源字库补齐。
+          </p>
+          <div class="glyph-bank-actions">
+            <a class="btn btn-outline btn-sm" href="/api/glyph-card/template.pdf" download="handwriting_sample_card.pdf">📄 下载 A4 打印版 (PDF)</a>
+            <a class="btn btn-outline btn-sm" href="/api/glyph-card/template.png" download="handwriting_sample_card.png">📱 下载平板书写版 (PNG)</a>
+            <label class="btn btn-primary btn-sm" for="glyphCardInput">📤 上传已填样本卡</label>
+            <input type="file" id="glyphCardInput" accept=".jpg,.jpeg,.png,.webp,.bmp" hidden />
+          </div>
+          <div class="glyph-bank-select-row">
+            <label for="glyphBankSelect" class="small">当前启用：</label>
+            <select id="glyphBankSelect"></select>
+            <button type="button" id="deleteGlyphBankBtn" class="btn btn-outline btn-sm hidden">🗑️ 删除</button>
+          </div>
+          <div id="glyphBankPreviewWrap" class="glyph-bank-preview hidden">
+            <img id="glyphBankPreviewImg" alt="已提取个人字形预览" />
+          </div>
+        </details>
 
         <details class="tune-panel">
           <summary>⚙️ 精细参数调节（已自动匹配，可选微调）</summary>
@@ -139,6 +176,10 @@
               <label class="checkbox-label">
                 <input type="checkbox" id="variationCheck" checked />
                 多页自然光照/角度微变化
+              </label>
+              <label class="checkbox-label">
+                <input type="checkbox" id="autoFitCheck" checked />
+                智能铺满纸面（自动消除大块留白与零头页）
               </label>
             </div>
           </div>
@@ -241,6 +282,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=20261226p3"></script>
 </body>
 </html>

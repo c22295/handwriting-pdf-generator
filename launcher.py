@@ -40,7 +40,7 @@ def _find_free_port(start: int = 8000, end: int = 8020) -> int:
 
 
 def _open_browser_when_ready(port: int, timeout_s: float = 25.0) -> None:
-    url = f"http://127.0.0.1:{port}"
+    url = f"http://127.0.0.1:{port}/?t={int(time.time())}"
     deadline = time.time() + timeout_s
     while time.time() < deadline:
         try:

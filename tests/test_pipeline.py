@@ -457,3 +457,370 @@ def test_thin_desk_border_keeps_has_background(tmp_path: Path):
     assert quad[1, 0] <= w - 26 and quad[2, 0] <= w - 26, f"Quad right edge spilled onto desk: {quad}"
 
 
+def test_auto_fit_eliminates_orphan_tail_page(tmp_path: Path):
+    """Adaptive pagination should pull a tiny 2-4 line orphan tail back onto the previous page."""
+    from core.font_manager import get_font_manager
+    from core.handwriting_renderer import _layout_into_pages, _merge_config, _smart_layout_into_pages
+
+    ref_path = _create_synthetic_blue_ruled_ref(tmp_path / "orphan_ref.png")
+    profile = analyze_reference_image(ref_path, tmp_path / "orphan_job")
+    profile.has_ruled_lines = False
+    fm = get_font_manager()
+    chain = fm.build_chain(profile.font_id)
+    base_cfg = _merge_config(
+        profile,
+        {
+            "snap_ruled_lines": False,
+            "auto_fit_pages": False,
+            "font_size_px": 36.0,
+            "line_spacing_px": 56.0,
+            "multi_page_variation": False,
+        },
+    )
+    line = "这是一段用于测试智能收尾与消除零头页的中文示例句子。"
+    # Find the smallest line count that barely spills onto page 2 (1-4 orphan lines)
+    orphan_text = None
+    for n in range(4, 40):
+        cand = "\n".join([f"{i}. {line}" for i in range(1, n + 1)])
+        pg = _layout_into_pages(cand, profile, base_cfg, chain, seed=101)
+        if len(pg) == 2 and 1 <= len(pg[1]) <= 4:
+            orphan_text = cand
+            break
+    assert orphan_text is not None, "Failed to construct a 1.x-page orphan tail test case"
+
+    fit_cfg = dict(base_cfg)
+    fit_cfg["auto_fit_pages"] = True
+    fit_pages, _ = _smart_layout_into_pages(orphan_text, profile, fit_cfg, chain, seed=101)
+    assert len(fit_pages) == 1, f"Expected orphan tail eliminated to 1 page, got {len(fit_pages)}"
+
+
+def test_auto_fit_fills_sparse_single_page(tmp_path: Path):
+    """Adaptive pagination should expand a sparse single page to achieve higher vertical fill."""
+    from core.font_manager import get_font_manager
+    from core.handwriting_renderer import _merge_config, _page_fill_ratio, _smart_layout_into_pages
+
+    ref_path = _create_synthetic_blue_ruled_ref(tmp_path / "sparse_ref.png")
+    profile = analyze_reference_image(ref_path, tmp_path / "sparse_job")
+    profile.has_ruled_lines = False
+    fm = get_font_manager()
+    chain = fm.build_chain(profile.font_id)
+    sparse_text = (
+        "1. 计算机网络分层体系结构将复杂通信任务拆分为物理层、数据链路层、网络层、传输层与应用层。\n"
+        "2. TCP 提供面向连接的可靠字节流服务，包含三次握手、流量控制与拥塞控制机制。\n"
+        "3. UDP 无需建立连接，首部开销小，适用于实时音视频传输及域名解析等低时延场景。\n"
+        "4. ARP 协议负责在同一局域网内将已知的 IP 地址动态解析为对应的物理 MAC 地址。"
+    )
+    cfg_off = _merge_config(
+        profile,
+        {
+            "snap_ruled_lines": False,
+            "auto_fit_pages": False,
+            "font_size_px": 30.0,
+            "line_spacing_px": 42.0,
+            "multi_page_variation": False,
+        },
+    )
+    pages_off, _ = _smart_layout_into_pages(sparse_text, profile, cfg_off, chain, seed=77)
+    fill_off = _page_fill_ratio(pages_off[0], cfg_off["margin_top_px"], cfg_off["margin_bottom_px"], profile.paper_height)
+
+    cfg_on = dict(cfg_off)
+    cfg_on["auto_fit_pages"] = True
+    pages_on, _ = _smart_layout_into_pages(sparse_text, profile, cfg_on, chain, seed=77)
+    fill_on = _page_fill_ratio(pages_on[0], cfg_on["margin_top_px"], cfg_on["margin_bottom_px"], profile.paper_height)
+
+    assert len(pages_on) == 1
+    assert fill_on > fill_off + 0.03, f"Expected higher fill with auto-fit, got off={fill_off:.3f}, on={fill_on:.3f}"
+
+
+def test_per_row_paper_bounds_respects_diagonal_desk_wedge(tmp_path: Path):
+    """Per-row paper edge guard must keep ink strictly out of a diagonal wooden desk wedge."""
+    from core.font_manager import get_font_manager
+    from core.handwriting_renderer import (
+        _compute_per_row_paper_bounds,
+        _layout_into_pages,
+        _merge_config,
+        _render_page_ink_canvas,
+    )
+
+    ref_path = _create_synthetic_blue_ruled_ref(tmp_path / "wedge_ref.png")
+    profile = analyze_reference_image(ref_path, tmp_path / "wedge_job")
+    profile.has_ruled_lines = False
+    clean = load_image_rgb(profile.clean_paper_path).copy()
+    h, w = clean.shape[:2]
+    # Paint a warm wooden desk triangle intruding into the top-right corner
+    wedge = np.array([[w - 160, 0], [w - 1, 0], [w - 1, h - 1], [w - 15, h - 1]], dtype=np.int32)
+    wedge_mask = np.zeros((h, w), dtype=np.uint8)
+    cv2.fillConvexPoly(wedge_mask, wedge, 255)
+    clean[wedge_mask > 0] = (128, 102, 86)
+
+    paper_bounds = _compute_per_row_paper_bounds(clean)
+    cfg = _merge_config(
+        profile,
+        {
+            "snap_ruled_lines": False,
+            "margin_right_px": 25.0,
+            "multi_page_variation": False,
+            "messiness": 0.65,
+        },
+    )
+    fm = get_font_manager()
+    chain = fm.build_chain(cfg["font_id"])
+    dense = "\n".join(
+        [
+            f"{i}. 00-00-00-00-00-0A、R1(左):111.111.111.110、R2(右):122.122.122.0/24、UDP 无需握手直接转发。"
+            for i in range(1, 14)
+        ]
+    )
+    pages = _layout_into_pages(dense, profile, cfg, chain, seed=33, paper_bounds=paper_bounds)
+    rng = np.random.default_rng(33)
+    ink = _render_page_ink_canvas(pages[0], profile, cfg, chain, rng, page_index=0, paper_bounds=paper_bounds)
+    assert int(np.count_nonzero((ink > 0.05) & (wedge_mask > 0))) == 0, "Ink leaked into diagonal desk wedge"
+
+
+def _create_tinted_sheet(path: Path, bg_rgb: tuple[int, int, int], ruled: bool = False) -> Path:
+    w, h = 900, 1200
+    paper = np.full((h, w, 3), bg_rgb, dtype=np.uint8)
+    if ruled:
+        for y in range(120, h - 80, 60):
+            cv2.line(paper, (30, y), (w - 30, y), (190, 200, 210), 2)
+    img = Image.fromarray(paper)
+    draw = ImageDraw.Draw(img)
+    font = ImageFont.truetype(r"C:\Windows\Fonts\simkai.ttf", 34)
+    for i in range(4):
+        draw.text((70, 120 + i * 60 - 38), f"示例文字行 {i + 1}：测试多底纸轮换效果。", font=font, fill=(32, 34, 42))
+    img.save(str(path))
+    return path
+
+
+def test_multi_paper_pool_rotation_and_distinct_backgrounds(tmp_path: Path):
+    ref1 = _create_tinted_sheet(tmp_path / "warm.png", (245, 232, 208), ruled=True)
+    ref2 = _create_tinted_sheet(tmp_path / "cool.png", (218, 232, 248), ruled=False)
+    st1 = analyze_reference_image(ref1, tmp_path / "job" / "p1")
+    st2 = analyze_reference_image(ref2, tmp_path / "job" / "p2")
+
+    para = "计算机网络通过分层协议组织通信，包括物理层、数据链路层、网络层、传输层和应用层。"
+    text = "\n".join([f"{i}. {para}" for i in range(1, 22)])
+    pages = render_pages(
+        text,
+        st1,
+        tmp_path / "job",
+        overrides={"auto_fit_pages": False, "font_size_px": 36.0, "line_spacing_px": 56.0},
+        base_seed=2026,
+        extra_styles=[st2],
+        paper_ids=["primary", "paper_cool"],
+    )
+    assert len(pages) >= 2, f"Expected >= 2 pages, got {len(pages)}"
+    assert pages[0].paper_index == 0 and pages[0].paper_id == "primary"
+    assert pages[1].paper_index == 1 and pages[1].paper_id == "paper_cool"
+
+    img0 = load_image_rgb(pages[0].path).astype(np.float32)
+    img1 = load_image_rgb(pages[1].path).astype(np.float32)
+    # Warm sheet has R > B; cool sheet has B > R
+    diff0 = float(img0[:, :, 0].mean() - img0[:, :, 2].mean())
+    diff1 = float(img1[:, :, 0].mean() - img1[:, :, 2].mean())
+    assert diff0 > 15.0 and diff1 < -15.0, f"Expected distinct paper hues, got diff0={diff0:.1f}, diff1={diff1:.1f}"
+
+
+def test_multi_paper_pool_no_consecutive_repeats(tmp_path: Path):
+    ref1 = _create_tinted_sheet(tmp_path / "s1.png", (244, 240, 232), ruled=False)
+    ref2 = _create_tinted_sheet(tmp_path / "s2.png", (232, 244, 236), ruled=False)
+    ref3 = _create_tinted_sheet(tmp_path / "s3.png", (232, 236, 248), ruled=False)
+    s1 = analyze_reference_image(ref1, tmp_path / "mjob" / "s1")
+    s2 = analyze_reference_image(ref2, tmp_path / "mjob" / "s2")
+    s3 = analyze_reference_image(ref3, tmp_path / "mjob" / "s3")
+
+    para = "这是一段用于测试三张以上底纸轮换且相邻两页绝不重复的长文本段落。"
+    text = "\n".join([f"{i}. {para}" for i in range(1, 58)])
+    pages = render_pages(
+        text,
+        s1,
+        tmp_path / "mjob",
+        overrides={"auto_fit_pages": False, "font_size_px": 36.0, "line_spacing_px": 56.0},
+        base_seed=404,
+        extra_styles=[s2, s3],
+    )
+    assert len(pages) >= 5, f"Expected >= 5 pages, got {len(pages)}"
+    used = {p.paper_index for p in pages}
+    assert used == {0, 1, 2}, f"Expected all 3 pool sheets used, got {used}"
+    for i in range(1, len(pages)):
+        assert pages[i].paper_index != pages[i - 1].paper_index, (
+            f"Consecutive repeat at page {i} and {i + 1}: sheet {pages[i].paper_index}"
+        )
+
+
+def test_multi_paper_pool_api_endpoints(tmp_path: Path):
+    import shutil
+    from app import app
+
+    client = TestClient(app)
+    r1 = _create_tinted_sheet(tmp_path / "api_p1.png", (245, 238, 225), ruled=True)
+    r2 = _create_tinted_sheet(tmp_path / "api_p2.png", (228, 238, 248), ruled=False)
+
+    with r1.open("rb") as f:
+        resp1 = client.post("/api/analyze-style", files={"file": ("p1.png", f, "image/png")})
+    assert resp1.status_code == 200
+    d1 = resp1.json()
+    job_id = d1["job_id"]
+    assert len(d1["pool"]) == 1 and d1["pool"][0]["paper_id"] == "primary"
+
+    try:
+        with r2.open("rb") as f:
+            resp_add = client.post(
+                f"/api/jobs/{job_id}/papers",
+                files=[("files", ("p2.png", f, "image/png"))],
+            )
+        assert resp_add.status_code == 200
+        d_add = resp_add.json()
+        assert len(d_add["pool"]) == 2
+        extra_id = d_add["added"][0]
+
+        resp_asset = client.get(f"/api/jobs/{job_id}/papers/{extra_id}/assets/clean_paper.png")
+        assert resp_asset.status_code == 200 and resp_asset.headers["content-type"] == "image/png"
+
+        resp_re = client.post(
+            f"/api/jobs/{job_id}/reanalyze",
+            json={
+                "paper_id": extra_id,
+                "paper_quad": [[0, 0], [899, 0], [899, 1199], [0, 1199]],
+                "writing_box_norm": [0.06, 0.08, 0.94, 0.94],
+                "has_background_override": False,
+                "preserve_outside_writing_box": True,
+                "ruled_mode": "none",
+                "reset": False,
+            },
+        )
+        assert resp_re.status_code == 200
+        assert resp_re.json()["paper_id"] == extra_id
+        assert resp_re.json()["style"]["has_ruled_lines"] is False
+
+        # Cannot delete primary sheet
+        resp_del_primary = client.delete(f"/api/jobs/{job_id}/papers/primary")
+        assert resp_del_primary.status_code == 400
+
+        # Delete extra sheet cleanly
+        resp_del = client.delete(f"/api/jobs/{job_id}/papers/{extra_id}")
+        assert resp_del.status_code == 200
+        assert len(resp_del.json()["pool"]) == 1
+    finally:
+        job_dir = PROJECT_ROOT / "outputs" / job_id
+        if job_dir.exists():
+            shutil.rmtree(job_dir, ignore_errors=True)
+
+
+def _create_synthetic_filled_card(path: Path, tilt: bool = True) -> tuple[Path, int]:
+    """Generate a sample card filled with 36 characters, optionally perspective-tilted & shaded."""
+    from core.glyph_bank import (
+        BASELINE_FRAC_IN_WRITE_BOX,
+        CARD_CHARS,
+        CARD_H,
+        CARD_W,
+        GRID_COLS,
+        PROMPT_BAR_H,
+        _cell_rect,
+        generate_sample_card_image,
+    )
+
+    arr = generate_sample_card_image()
+    img = Image.fromarray(arr)
+    draw = ImageDraw.Draw(img)
+    font = ImageFont.truetype(r"C:\Windows\Fonts\simkai.ttf", 64)
+    # Fill 36 cells spanning digits, punctuation, letters, and Chinese chars
+    target_indices = list(range(0, 12)) + list(range(20, 26)) + list(range(42, 48)) + list(range(94, 106))
+    for idx in target_indices:
+        ch = CARD_CHARS[idx]
+        r, c = divmod(idx, GRID_COLS)
+        x0, y0, x1, y1 = _cell_rect(r, c)
+        wy0 = y0 + PROMPT_BAR_H
+        y_base = int(round(wy0 + (y1 - wy0) * BASELINE_FRAC_IN_WRITE_BOX))
+        draw.text((x0 + 28, y_base - 62), ch, font=font, fill=(28, 28, 36))
+
+    filled = np.array(img, dtype=np.uint8)
+    if tilt:
+        # Place on slightly larger dark desk & apply gentle perspective skew + lighting gradient
+        pad = 90
+        canvas = np.full((CARD_H + pad * 2, CARD_W + pad * 2, 3), (120, 110, 100), dtype=np.uint8)
+        canvas[pad : pad + CARD_H, pad : pad + CARD_W] = filled
+        ch_h, cw_w = canvas.shape[:2]
+        src = np.array([[pad, pad], [pad + CARD_W, pad], [pad + CARD_W, pad + CARD_H], [pad, pad + CARD_H]], dtype=np.float32)
+        dst = np.array([[120, 95], [cw_w - 150, 125], [cw_w - 95, ch_h - 110], [105, ch_h - 135]], dtype=np.float32)
+        H = cv2.getPerspectiveTransform(src, dst)
+        filled = cv2.warpPerspective(canvas, H, (cw_w, ch_h), flags=cv2.INTER_CUBIC, borderValue=(120, 110, 100))
+        yy, xx = np.mgrid[0:ch_h, 0:cw_w].astype(np.float32)
+        shade = 1.0 - 0.18 * (xx / cw_w * 0.5 + yy / ch_h * 0.5)
+        filled = np.clip(filled.astype(np.float32) * shade[:, :, None], 0, 255).astype(np.uint8)
+
+    save_image_rgb(path, filled)
+    return path, len({CARD_CHARS[i] for i in target_indices})
+
+
+def test_glyph_card_generation_and_roundtrip_extraction(tmp_path: Path):
+    from core.glyph_bank import extract_glyph_bank_from_card
+
+    card_path, expected_unique = _create_synthetic_filled_card(tmp_path / "filled_tilted.png", tilt=True)
+    banks_root = tmp_path / "banks"
+    meta = extract_glyph_bank_from_card(card_path, bank_id="test_card", name="测试样本卡", banks_root=banks_root)
+    assert meta["used_fiducials"] is True, "4 concentric fiducials should be detected on tilted/shaded card"
+    assert meta["char_count"] >= expected_unique - 4, f"Expected >= {expected_unique - 4} chars, got {meta['char_count']}"
+    assert meta["char_count"] <= expected_unique + 2, f"Blank cells produced false positives: {meta['char_count']}"
+    assert (banks_root / "test_card" / "preview_grid.png").exists()
+
+
+def test_glyph_bank_rendering_integration(tmp_path: Path):
+    from core.glyph_bank import DEFAULT_BANKS_ROOT, delete_glyph_bank, extract_glyph_bank_from_card
+
+    card_path, _ = _create_synthetic_filled_card(tmp_path / "render_card.png", tilt=False)
+    bid = "pytest_tmp_render_bank"
+    try:
+        extract_glyph_bank_from_card(card_path, bank_id=bid, name="集成测试", banks_root=DEFAULT_BANKS_ROOT)
+        ref_path = _create_synthetic_blue_ruled_ref(tmp_path / "gb_ref.png")
+        profile = analyze_reference_image(ref_path, tmp_path / "gb_job")
+        sample = "0123456789 abcdef 的是在了一不有为与和 R2 $R_x(m)=\\frac{6}{1+6m^2}$ 计算机网络"
+        p_no = render_pages(sample, profile, tmp_path / "out_no", overrides={"glyph_bank_id": None}, base_seed=77)
+        p_yes = render_pages(sample, profile, tmp_path / "out_yes", overrides={"glyph_bank_id": bid}, base_seed=77)
+        img_no = load_image_rgb(p_no[0].path).astype(np.float32)
+        img_yes = load_image_rgb(p_yes[0].path).astype(np.float32)
+        assert float(np.mean(np.abs(img_no - img_yes))) > 0.4, "Glyph bank should visibly alter rendered text"
+    finally:
+        delete_glyph_bank(bid, banks_root=DEFAULT_BANKS_ROOT)
+
+
+def test_glyph_bank_api_endpoints(tmp_path: Path):
+    from app import app
+    from core.glyph_bank import delete_glyph_bank
+
+    client = TestClient(app)
+    r_pdf = client.get("/api/glyph-card/template.pdf")
+    assert r_pdf.status_code == 200 and r_pdf.content.startswith(b"%PDF")
+    r_png = client.get("/api/glyph-card/template.png")
+    assert r_png.status_code == 200 and r_png.headers["content-type"] == "image/png"
+
+    card_path, _ = _create_synthetic_filled_card(tmp_path / "api_card.png", tilt=True)
+    bank_id = None
+    try:
+        with card_path.open("rb") as f:
+            r_up = client.post(
+                "/api/glyph-banks/upload",
+                files={"file": ("api_card.png", f, "image/png")},
+                data={"name": "API测试字形库"},
+            )
+        assert r_up.status_code == 200
+        meta = r_up.json()["bank"]
+        bank_id = meta["bank_id"]
+        assert meta["used_fiducials"] is True and meta["char_count"] >= 25
+
+        r_list = client.get("/api/glyph-banks")
+        assert r_list.status_code == 200
+        assert any(b["bank_id"] == bank_id for b in r_list.json()["banks"])
+
+        r_prev = client.get(f"/api/glyph-banks/{bank_id}/preview.png")
+        assert r_prev.status_code == 200 and r_prev.headers["content-type"] == "image/png"
+
+        r_del = client.delete(f"/api/glyph-banks/{bank_id}")
+        assert r_del.status_code == 200
+        assert all(b["bank_id"] != bank_id for b in r_del.json()["banks"])
+        bank_id = None
+    finally:
+        if bank_id:
+            delete_glyph_bank(bank_id)
+
+
