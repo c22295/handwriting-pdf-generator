@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>通用手写风格模仿 PDF 生成器</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div class="brand">
+        <div class="brand-icon">✍</div>
+        <div>
+          <h1>通用手写风格模仿 PDF 生成器</h1>
+          <p class="subtitle">纯本地免费运行 · 上传任意参考图自动模仿字迹、墨迹、纸张与实拍背景</p>
+        </div>
+      </div>
+      <div class="badge-local">100% 离线 · 零费用</div>
+    </div>
+  </header>
+
+  <main class="container main-grid">
+    <!-- Step 1: Upload ANY reference image -->
+    <section class="card" id="step1">
+      <div class="card-header">
+        <span class="step-num">1</span>
+        <div>
+          <h2>上传任意风格参考图</h2>
+          <p class="muted">支持任意白纸、横线本、米黄纸、黑笔/蓝笔/铅笔及实拍桌面照片</p>
+        </div>
+      </div>
+
+      <label class="dropzone" id="refDropzone" for="refInput">
+        <input type="file" id="refInput" accept=".jpg,.jpeg,.png,.webp,.bmp" hidden />
+        <div class="dropzone-content" id="refDropContent">
+          <div class="drop-icon">🖼️</div>
+          <div class="drop-title">点击或拖拽上传手写参考图</div>
+          <div class="drop-hint">JPG / PNG / WEBP / BMP · 程序将自动分析纸张边界、横线、墨色、笔画粗细与光影</div>
+        </div>
+      </label>
+
+      <div id="styleLoading" class="inline-status hidden">
+        <span class="spinner"></span> 正在自动分析参考图风格并擦除原字迹还原底纸...
+      </div>
+
+      <div id="styleResult" class="hidden">
+        <div class="tags-row" id="styleTags"></div>
+
+        <div class="preview-tabs">
+          <button class="tab-btn active" data-tab="overlay">手动框选纸张与书写区</button>
+          <button class="tab-btn" data-tab="clean">擦除后的干净底纸</button>
+          <button class="tab-btn" data-tab="ref">原始参考图</button>
+        </div>
+        <div class="ref-preview-box">
+          <canvas id="regionCanvas"></canvas>
+          <img id="refPreviewImg" class="hidden" alt="参考图预览" />
+        </div>
+        <div class="region-toolbar" id="regionToolbar">
+          <div class="region-legend">
+            <span class="legend-item"><span class="dot-green"></span>拖动绿点(1-4)调整纸张/背景边界</span>
+            <span class="legend-item"><span class="dot-blue"></span>拖动蓝点/边框调整识别与书写区</span>
+          </div>
+          <div id="quadSkewWarn" class="quad-skew-warn hidden"></div>
+          <div class="region-controls">
+            <label class="checkbox-label small-check">
+              <input type="checkbox" id="preserveOutsideCheck" checked />
+              仅保留顶部页眉（蓝框上方）
+            </label>
+            <select id="ruledModeSelect" class="compact-select" title="横线/点阵线识别模式">
+              <option value="auto">横线/点阵：自动识别</option>
+              <option value="force">横线/点阵：强制启用</option>
+              <option value="none">横线/点阵：空白无格</option>
+            </select>
+            <button type="button" id="straightenQuadBtn" class="btn btn-outline btn-sm" title="将当前绿框拉直为水平垂直矩形，消除文字越往下越斜的问题">📐 拉直绿框</button>
+            <button type="button" id="fullFrameBtn" class="btn btn-outline btn-sm" title="整张照片作为纯纸面平铺，不做任何透视倾斜变形">🖼️ 铺满整图（无透视）</button>
+            <button type="button" id="reanalyzeBtn" class="btn btn-primary btn-sm">✅ 应用框选并重新分析</button>
+            <button type="button" id="resetRegionBtn" class="btn btn-outline btn-sm">↺ 重置自动框选</button>
+          </div>
+        </div>
+
+        <details class="tune-panel">
+          <summary>⚙️ 精细参数调节（已自动匹配，可选微调）</summary>
+          <div class="tune-grid">
+            <div class="field field-full">
+              <label for="fontSelect">手写字体（已自动选择最匹配字体）</label>
+              <div class="font-row">
+                <select id="fontSelect"></select>
+                <label class="btn btn-outline btn-sm" for="fontUploadInput">上传自定义字体</label>
+                <input type="file" id="fontUploadInput" accept=".ttf,.otf,.ttc" hidden />
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="inkColorInput">墨迹颜色 <span id="inkColorLabel"></span></label>
+              <input type="color" id="inkColorInput" value="#232226" />
+            </div>
+
+            <div class="field">
+              <label for="strokeScale">笔画粗细倍率 <span id="strokeScaleVal">1.00×</span></label>
+              <input type="range" id="strokeScale" min="0.45" max="1.8" step="0.05" value="1.0" />
+            </div>
+
+            <div class="field">
+              <label for="fontSizeInput">字号大小 <span id="fontSizeVal">40px</span></label>
+              <input type="range" id="fontSizeInput" min="20" max="80" step="1" value="40" />
+            </div>
+
+            <div class="field">
+              <label for="lineSpacingInput">行间距 <span id="lineSpacingVal">62px</span></label>
+              <input type="range" id="lineSpacingInput" min="28" max="130" step="1" value="62" />
+            </div>
+
+            <div class="field">
+              <label for="slantInput">字迹倾斜角度 <span id="slantVal">0°</span></label>
+              <input type="range" id="slantInput" min="-12" max="12" step="0.5" value="0" />
+            </div>
+
+            <div class="field">
+              <label for="messinessInput">潦草凌乱度 <span id="messinessVal">0.65</span></label>
+              <input type="range" id="messinessInput" min="0" max="1" step="0.05" value="0.65" />
+            </div>
+
+            <div class="field">
+              <label for="letterSpacingInput">字距微调 <span id="letterSpacingVal">-3.0px</span></label>
+              <input type="range" id="letterSpacingInput" min="-10" max="10" step="0.5" value="-3" />
+            </div>
+
+            <div class="field">
+              <label for="opacityInput">墨迹浓度 <span id="opacityVal">0.88</span></label>
+              <input type="range" id="opacityInput" min="0.5" max="0.98" step="0.02" value="0.88" />
+            </div>
+
+            <div class="field field-checks">
+              <label class="checkbox-label">
+                <input type="checkbox" id="keepBgCheck" checked />
+                保留原图实拍桌面背景
+              </label>
+              <label class="checkbox-label">
+                <input type="checkbox" id="variationCheck" checked />
+                多页自然光照/角度微变化
+              </label>
+            </div>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <!-- Step 2: Upload PDF -->
+    <section class="card" id="step2">
+      <div class="card-header">
+        <span class="step-num">2</span>
+        <div>
+          <h2>上传待转换 PDF</h2>
+          <p class="muted">支持文字/简答题及上下标、少量 LaTeX 公式（<code>$...$</code> 或 <code>$$...$$</code>）</p>
+        </div>
+      </div>
+
+      <label class="dropzone" id="pdfDropzone" for="pdfInput">
+        <input type="file" id="pdfInput" accept=".pdf" hidden />
+        <div class="dropzone-content" id="pdfDropContent">
+          <div class="drop-icon">📄</div>
+          <div class="drop-title">点击或拖拽上传 PDF 文件</div>
+          <div class="drop-hint">上传后自动提取全文到下方编辑器，可自由删改再生成</div>
+        </div>
+      </label>
+
+      <div id="pdfStatus" class="inline-status hidden"></div>
+
+      <div class="field mt-12">
+        <div class="label-row">
+          <label for="textEditor">待手写内容（可编辑）</label>
+          <span class="muted small" id="charCounter">0 字</span>
+        </div>
+        <textarea
+          id="textEditor"
+          rows="13"
+          placeholder="上传 PDF 后内容将自动显示在这里，你也可以直接粘贴或输入文字……&#10;&#10;支持简单排版语法：&#10;• 上标/下标：x^{2}、R_{x}(m)&#10;• 行内公式：$R_x(m) = 64 + \frac{6}{1+6m^2}$&#10;• 独立公式：$$\sigma_x^2 = E[x^2(n)] - m_x^2$$"
+        ></textarea>
+      </div>
+
+      <div class="actions-bar">
+        <button id="generateBtn" class="btn btn-primary btn-lg" disabled>
+          ✨ 开始生成手写图片并汇总 PDF
+        </button>
+      </div>
+
+      <div id="progressWrap" class="progress-wrap hidden">
+        <div class="progress-bar-bg">
+          <div id="progressBar" class="progress-bar-fill" style="width: 0%"></div>
+        </div>
+        <div id="progressText" class="progress-text">准备中...</div>
+      </div>
+    </section>
+
+    <!-- Step 3: Results Gallery & Downloads -->
+    <section class="card full-span hidden" id="step3">
+      <div class="result-header">
+        <div class="card-header no-margin">
+          <span class="step-num">3</span>
+          <div>
+            <h2>生成结果与汇总导出</h2>
+            <p class="muted" id="resultSummary">共生成 0 页</p>
+          </div>
+        </div>
+        <div class="download-btns">
+          <a id="downloadZipBtn" class="btn btn-outline" href="#" download>
+            📦 下载全部图片 (ZIP)
+          </a>
+          <a id="downloadPdfBtn" class="btn btn-primary" href="#" download>
+            📥 下载汇总 PDF
+          </a>
+        </div>
+      </div>
+
+      <div class="gallery-grid" id="galleryGrid"></div>
+    </section>
+  </main>
+
+  <!-- Image zoom & single-page edit modal -->
+  <div id="pageModal" class="modal hidden">
+    <div class="modal-backdrop" id="modalCloseBg"></div>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3 id="modalTitle">第 1 页预览</h3>
+        <button class="btn-icon-close" id="modalCloseBtn">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="modal-img-wrap">
+          <img id="modalImg" alt="页面大图预览" />
+        </div>
+        <div class="modal-side">
+          <label for="modalText">当页内容（修改后点击下方重生成）</label>
+          <textarea id="modalText" rows="12"></textarea>
+          <button id="modalRegenBtn" class="btn btn-primary mt-12">🔄 仅重新生成此页</button>
+          <p class="muted small mt-8">重新生成后，汇总 PDF 和 ZIP 压缩包将自动同步更新。</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

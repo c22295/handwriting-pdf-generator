@@ -1,0 +1,29 @@
+# Python & virtual environments
+.venv/
+portable_python/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# User outputs & generated files
+outputs/
+*.zip
+*.pdf
+*.log
+
+# Downloaded & custom fonts (use `python download_fonts.py` to fetch SIL OFL fonts)
+fonts/*.ttf
+fonts/*.otf
+fonts/*.ttc
+fonts/custom/
+
+# Secrets & local environment
+.env
+.env.*
+
+# IDE & OS metadata
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
